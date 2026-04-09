@@ -1,38 +1,65 @@
-import { useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import createContextHook from '@nkzw/create-context-hook';
 import { PracticeSession, PracticeEntry } from '@/types/session';
+import { useAuth } from './AuthContext';
 
-const STORAGE_KEY = 'gd_practice_sessions';
+const BASE_STORAGE_KEY = 'gd_practice_sessions';
 
-export const [SessionProvider, useSessions] = createContextHook(() => {
+interface SessionContextType {
+  sessions: PracticeSession[];
+  isLoading: boolean;
+  addSession: (session: PracticeSession) => void;
+  deleteSession: (id: string) => void;
+  addEntry: (sessionId: string, entry: PracticeEntry) => void;
+  updateEntryAnalysis: (sessionId: string, entryId: string, analysis: string) => void;
+  deleteEntry: (sessionId: string, entryId: string) => void;
+  getSession: (id: string) => PracticeSession | null;
+  clearAllSessions: () => void;
+}
+
+const SessionContext = createContext<SessionContextType | undefined>(undefined);
+
+export function SessionProvider({ children }: { children: React.ReactNode }) {
+  const { user, isLoggedIn } = useAuth();
   const [sessions, setSessions] = useState<PracticeSession[]>([]);
   const queryClient = useQueryClient();
 
+  // Dynamic storage key based on user email
+  const storageKey = useMemo(() => {
+    return user?.email ? `${BASE_STORAGE_KEY}_${user.email.toLowerCase()}` : BASE_STORAGE_KEY;
+  }, [user?.email]);
+
   const sessionsQuery = useQuery({
-    queryKey: ['sessions'],
+    queryKey: ['sessions', user?.email ?? 'anonymous'],
+    enabled: isLoggedIn === true,
     queryFn: async () => {
-      const stored = await AsyncStorage.getItem(STORAGE_KEY);
+      console.log(`[SessionContext] Loading sessions for ${user?.email} using key ${storageKey}`);
+      const stored = await AsyncStorage.getItem(storageKey);
       return stored ? (JSON.parse(stored) as PracticeSession[]) : [];
     },
   });
 
   const syncMutation = useMutation({
     mutationFn: async (updated: PracticeSession[]) => {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      await AsyncStorage.setItem(storageKey, JSON.stringify(updated));
       return updated;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['sessions', user?.email ?? 'anonymous'] });
     },
   });
 
+  // Reset or load sessions when the user or query data changes
   useEffect(() => {
-    if (sessionsQuery.data) {
+    if (!isLoggedIn) {
+      console.log('[SessionContext] User logged out, clearing local sessions');
+      setSessions([]);
+    } else if (sessionsQuery.data) {
+      console.log(`[SessionContext] Updating local sessions for ${user?.email}`);
       setSessions(sessionsQuery.data);
     }
-  }, [sessionsQuery.data]);
+  }, [sessionsQuery.data, isLoggedIn, user?.email]);
 
   const addSession = useCallback((session: PracticeSession) => {
     setSessions((prev) => {
@@ -100,14 +127,34 @@ export const [SessionProvider, useSessions] = createContextHook(() => {
     [sessions]
   );
 
-  return {
-    sessions,
-    isLoading: sessionsQuery.isLoading,
-    addSession,
-    deleteSession,
-    addEntry,
-    updateEntryAnalysis,
-    deleteEntry,
-    getSession,
-  };
-});
+  const clearAllSessions = useCallback(() => {
+    setSessions([]);
+    syncMutation.mutate([]);
+  }, [syncMutation]);
+
+  return (
+    <SessionContext.Provider
+      value={{
+        sessions,
+        isLoading: sessionsQuery.isLoading,
+        addSession,
+        deleteSession,
+        addEntry,
+        updateEntryAnalysis,
+        deleteEntry,
+        getSession,
+        clearAllSessions,
+      }}
+    >
+      {children}
+    </SessionContext.Provider>
+  );
+}
+
+export function useSessions() {
+  const context = useContext(SessionContext);
+  if (context === undefined) {
+    throw new Error('useSessions must be used within a SessionProvider');
+  }
+  return context;
+}

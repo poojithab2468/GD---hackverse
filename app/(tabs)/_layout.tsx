@@ -1,7 +1,7 @@
-import { Tabs } from "expo-router";
-import { MessageSquare, BarChart3 } from "lucide-react-native";
-import React from "react";
 import Colors from "@/constants/colors";
+import { Tabs } from "expo-router";
+import { Award, BarChart3, Home, User } from "lucide-react-native";
+import React from "react";
 
 export default function TabLayout() {
   return (
@@ -11,9 +11,11 @@ export default function TabLayout() {
         tabBarInactiveTintColor: Colors.light.tabIconDefault,
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: Colors.light.surface,
-          borderTopColor: Colors.light.borderLight,
+          backgroundColor: '#0F172A',
+          borderTopColor: 'rgba(255, 255, 255, 0.08)',
           borderTopWidth: 1,
+          height: 60,
+          paddingBottom: 8,
         },
         tabBarLabelStyle: {
           fontSize: 11,
@@ -22,10 +24,11 @@ export default function TabLayout() {
       }}
     >
       <Tabs.Screen
-        name="(home)"
+        name="(home)/index"
         options={{
-          title: "Practice",
-          tabBarIcon: ({ color, size }) => <MessageSquare size={size} color={color} />,
+          title: "Home",
+          tabBarLabel: "Home",
+          tabBarIcon: ({ color, size }) => <Home size={size} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -33,6 +36,20 @@ export default function TabLayout() {
         options={{
           title: "History",
           tabBarIcon: ({ color, size }) => <BarChart3 size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="badges"
+        options={{
+          title: "Badges",
+          tabBarIcon: ({ color, size }) => <Award size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="profile"
+        options={{
+          title: "Profile",
+          tabBarIcon: ({ color, size }) => <User size={size} color={color} />,
         }}
       />
     </Tabs>

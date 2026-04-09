@@ -1,37 +1,47 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  ScrollView,
-  Alert,
-  Platform,
-  Animated,
-  TextInput,
-  KeyboardAvoidingView,
-  ActivityIndicator,
-} from 'react-native';
-import { useLocalSearchParams, Stack, router } from 'expo-router';
-import {
-  ChevronLeft,
-  Send,
-  Trash2,
-  Sparkles,
-  MessageSquare,
-  ChevronDown,
-  ChevronUp,
-  Mic,
-  MicOff,
-  Type,
-  Clock,
-} from 'lucide-react-native';
-import { Audio } from 'expo-av';
-import { useSessions } from '@/context/SessionContext';
+import CameraEngine from '@/components/CameraEngine.web';
+import SpeakingIndicator from '@/components/SpeakingIndicator';
 import Colors from '@/constants/colors';
-import { CATEGORY_CONFIG, PracticeEntry, InputMode } from '@/types/session';
+import { useSessions } from '@/context/SessionContext';
+import { CATEGORY_CONFIG, InputMode, PracticeEntry, SessionCategory } from '@/types/session';
+import { AI_PARTICIPANTS, getNextAISpeaker } from '@/utils/AIParticipantManager';
+import { generateAIResponse } from '@/utils/AIResponseGenerator';
+import { calculateProfessionalismScore } from '@/utils/ProfessionalismScore';
+import { tts } from '@/utils/TextToSpeech';
 import { generateText } from '@rork-ai/toolkit-sdk';
+import { Audio } from 'expo-av';
 import * as Haptics from 'expo-haptics';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
+import {
+  Activity,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Clock,
+  Download,
+  Eye,
+  Hand,
+  Mic,
+  Send,
+  Sparkles,
+  Trash2,
+  Type,
+  UserCheck,
+  Video
+} from 'lucide-react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 
 const STT_URL = 'https://toolkit.rork.com/stt/transcribe/';
 
@@ -45,6 +55,8 @@ function EntryCard({
   onDelete: (sessionId: string, entryId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const hasMetrics = (entry as any).engagementScore !== undefined && (entry as any).engagementScore > 0;
+
 
   const handleDelete = useCallback(() => {
     const doDelete = () => {
@@ -63,9 +75,14 @@ function EntryCard({
   }, [sessionId, entry.id, onDelete]);
 
   return (
-    <View style={styles.entryCard}>
+    <View style={[styles.entryCard, (entry as any).isAI && { borderLeftWidth: 4, borderLeftColor: (entry as any).avatarColor || Colors.light.tint }]}>
       <View style={styles.entryHeader}>
         <View style={styles.entryTimeRow}>
+          {(entry as any).isAI && (
+            <View style={[styles.aiBadge, { backgroundColor: (entry as any).avatarColor || Colors.light.tint }]}>
+              <Text style={styles.aiBadgeText}>{(entry as any).participantName || 'AI'}</Text>
+            </View>
+          )}
           <View style={styles.entryTimeBadge}>
             <Clock size={11} color={Colors.light.tint} />
             <Text style={styles.entryTime}>
@@ -75,22 +92,24 @@ function EntryCard({
               })}
             </Text>
           </View>
-          <View style={[
-            styles.inputModeBadge,
-            entry.inputMode === 'voice' ? styles.voiceBadge : styles.textBadge,
-          ]}>
-            {entry.inputMode === 'voice' ? (
-              <Mic size={10} color={Colors.light.voiceActive} />
-            ) : (
-              <Type size={10} color={Colors.light.tint} />
-            )}
-            <Text style={[
-              styles.inputModeText,
-              entry.inputMode === 'voice' ? styles.voiceBadgeText : styles.textBadgeText,
+          {!(entry as any).isAI && (
+            <View style={[
+              styles.inputModeBadge,
+              entry.inputMode === 'voice' ? styles.voiceBadge : styles.textBadge,
             ]}>
-              {entry.inputMode === 'voice' ? 'Voice' : 'Text'}
-            </Text>
-          </View>
+              {entry.inputMode === 'voice' ? (
+                <Mic size={10} color={Colors.light.voiceActive} />
+              ) : (
+                <Type size={10} color={Colors.light.tint} />
+              )}
+              <Text style={[
+                styles.inputModeText,
+                entry.inputMode === 'voice' ? styles.voiceBadgeText : styles.textBadgeText,
+              ]}>
+                {entry.inputMode === 'voice' ? 'Voice' : 'Text'}
+              </Text>
+            </View>
+          )}
           <Text style={styles.entryWordCount}>{entry.wordCount} words</Text>
         </View>
         <TouchableOpacity
@@ -106,7 +125,7 @@ function EntryCard({
         {entry.text}
       </Text>
 
-      {entry.analysis && (
+      {(entry.analysis || hasMetrics) && (
         <TouchableOpacity
           style={styles.analysisToggle}
           onPress={() => setExpanded(!expanded)}
@@ -114,7 +133,7 @@ function EntryCard({
         >
           <Sparkles size={13} color={Colors.light.tint} />
           <Text style={styles.analysisToggleText}>
-            {expanded ? 'Hide Analysis' : 'View AI Feedback'}
+            {expanded ? 'Hide Details' : (entry.analysis ? 'View AI Feedback' : 'View Performance Pulse')}
           </Text>
           {expanded ? (
             <ChevronUp size={14} color={Colors.light.tint} />
@@ -124,9 +143,52 @@ function EntryCard({
         </TouchableOpacity>
       )}
 
-      {expanded && entry.analysis && (
+      {hasMetrics && expanded && (
         <View style={styles.analysisBox}>
-          <Text style={styles.analysisText}>{entry.analysis}</Text>
+          <View style={styles.pulseSection}>
+            <Text style={styles.pulseTitle}>Performance Pulse</Text>
+            
+            <View style={styles.pulseRow}>
+              <Text style={styles.pulseLabel}>Professionalism</Text>
+              <View style={styles.pulseBarBg}>
+                <View style={[styles.pulseBar, { width: `${(entry as any).professionalismScore || 0}%`, backgroundColor: '#EC4899' }]} />
+              </View>
+              <Text style={styles.pulseValue}>{(entry as any).professionalismScore || 0}%</Text>
+            </View>
+
+            <View style={styles.pulseRow}>
+              <Text style={styles.pulseLabel}>Gestures</Text>
+              <View style={styles.pulseBarBg}>
+                <View style={[styles.pulseBar, { width: `${(entry as any).gestureScore || 0}%`, backgroundColor: '#8B5CF6' }]} />
+              </View>
+              <Text style={styles.pulseValue}>{(entry as any).gestureScore || 0}%</Text>
+            </View>
+
+            <View style={styles.pulseRow}>
+              <Text style={styles.pulseLabel}>Posture</Text>
+              <View style={styles.pulseBarBg}>
+                <View style={[styles.pulseBar, { width: `${(entry as any).postureScore || 0}%`, backgroundColor: '#06B6D4' }]} />
+              </View>
+              <Text style={styles.pulseValue}>{(entry as any).postureScore || 0}%</Text>
+            </View>
+
+            <View style={styles.pulseRow}>
+              <Text style={styles.pulseLabel}>Eye Contact</Text>
+              <View style={styles.pulseBarBg}>
+                <View style={[styles.pulseBar, { width: `${(entry as any).eyeContactPercentage || 0}%`, backgroundColor: '#38BDF8' }]} />
+              </View>
+              <Text style={styles.pulseValue}>{(entry as any).eyeContactPercentage || 0}%</Text>
+            </View>
+
+            <View style={styles.pulseRow}>
+              <Text style={styles.pulseLabel}>Stability</Text>
+              <View style={styles.pulseBarBg}>
+                <View style={[styles.pulseBar, { width: `${(entry as any).stabilityScore || 0}%`, backgroundColor: '#10B981' }]} />
+              </View>
+              <Text style={styles.pulseValue}>{(entry as any).stabilityScore || 0}%</Text>
+            </View>
+          </View>
+          {entry.analysis && <Text style={styles.analysisText}>{entry.analysis}</Text>}
         </View>
       )}
     </View>
@@ -140,18 +202,39 @@ export default function PracticeScreen() {
 
   const [inputText, setInputText] = useState('');
   const [inputMode, setInputMode] = useState<InputMode>('text');
+  const [practiceMode, setPracticeMode] = useState<'ai' | 'individual'>('ai');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isFinalAnalyzing, setIsFinalAnalyzing] = useState(false);
+  const [finalAnalysis, setFinalAnalysis] = useState<string | null>(null);
+  const [isAISpeaking, setIsAISpeaking] = useState(false);
+  const [currentSpeakerName, setCurrentSpeakerName] = useState('User');
+  const [lastAISpeakerId, setLastAISpeakerId] = useState<string | undefined>(undefined);
+  const [isCameraActive, setIsCameraActive] = useState(true);
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [recordingDuration, setRecordingDuration] = useState(0);
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const pulseAnim = useRef(new Animated.Value(1)).current;
+  const [accumulatedMetrics, setAccumulatedMetrics] = useState({
+    emotions: [] as string[],
+    eyeContactCount: 0,
+    postureScore: 0,
+    frameCount: 0,
+    gestureScores: [] as number[],
+    stabilityScores: [] as number[],
+    maxStress: 'Low' as 'Low' | 'Medium' | 'High'
+  });
+  const [liveMetrics, setLiveMetrics] = useState({
+    emotion: 'neutral',
+    eyeContact: false,
+    posture: 'Unknown',
+    gestureStatus: 'Low' as 'Good' | 'Low' | 'Excessive',
+    handVisible: false,
+    engagementScore: 0,
+    stress: 'Low'
+  });
 
   const recordingRef = useRef<Audio.Recording | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     Animated.timing(fadeAnim, {
@@ -159,57 +242,123 @@ export default function PracticeScreen() {
       duration: 500,
       useNativeDriver: true,
     }).start();
+
+    return () => {
+      tts.stop();
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
   }, []);
 
-  useEffect(() => {
-    if (isRecording) {
-      const pulse = Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, {
-            toValue: 1.15,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseAnim, {
-            toValue: 1,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-        ])
-      );
-      pulse.start();
-      return () => pulse.stop();
-    } else {
-      pulseAnim.setValue(1);
-    }
-  }, [isRecording]);
-
-  const startTimer = useCallback(() => {
-    setRecordingDuration(0);
-    timerRef.current = setInterval(() => {
-      setRecordingDuration((prev) => prev + 1);
-    }, 1000);
+  const handleMetricsUpdate = useCallback((metrics: any) => {
+    setLiveMetrics(metrics);
+    setAccumulatedMetrics(prev => ({
+      emotions: [...prev.emotions, metrics.emotion].slice(-100),
+      eyeContactCount: prev.eyeContactCount + (metrics.eyeContact ? 1 : 0),
+      postureScore: prev.postureScore + metrics.postureScore,
+      frameCount: prev.frameCount + 1,
+      gestureScores: [...prev.gestureScores, metrics.gestureScore || 0].slice(-100),
+      stabilityScores: [...prev.stabilityScores, metrics.stabilityScore || 100].slice(-100),
+      maxStress: (metrics.stress === 'High' || prev.maxStress === 'High') ? 'High' :
+        (metrics.stress === 'Medium' || prev.maxStress === 'Medium') ? 'Medium' : 'Low'
+    }));
   }, []);
 
-  const stopTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
+  const triggerAIResponse = useCallback(async () => {
+    if (!session || isAISpeaking || practiceMode !== 'ai') return;
 
-  const formatDuration = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m}:${s.toString().padStart(2, '0')}`;
-  };
-
-  const startRecordingNative = useCallback(async () => {
+    setIsAISpeaking(true);
     try {
-      console.log('[PracticeScreen] Requesting audio permissions...');
-      const { granted } = await Audio.requestPermissionsAsync();
-      if (!granted) {
-        Alert.alert('Permission Required', 'Please grant microphone access to record audio.');
+      const speaker = getNextAISpeaker(lastAISpeakerId);
+      setLastAISpeakerId(speaker.id);
+      setCurrentSpeakerName(speaker.name);
+
+      // transcript variable removed as it is now calculated within generateAIResponse context
+      const aiResponse = await generateAIResponse(speaker, {
+        topic: session.topic || 'General Discussion',
+        category: session.category || 'General',
+        transcript: session.entries.map(e => ({
+          text: e.text,
+          sender: (e as any).isAI ? (e as any).participantName : 'User'
+        }))
+      });
+
+      const newEntry: PracticeEntry = {
+        id: 'ai-' + Date.now(),
+        text: aiResponse,
+        inputMode: 'text',
+        analysis: null,
+        wordCount: aiResponse.split(/\s+/).length,
+        createdAt: new Date().toISOString(),
+        ...({
+          isAI: true,
+          participantName: speaker.name,
+          avatarColor: speaker.avatarColor,
+        } as any)
+      };
+
+      addEntry(session.id, newEntry);
+
+      await tts.speak(aiResponse, {
+        pitch: speaker.voiceConfig.pitch,
+        rate: speaker.voiceConfig.rate
+      });
+
+    } catch (error) {
+      console.error('[PracticeScreen] AI Response error:', error);
+    } finally {
+      setIsAISpeaking(false);
+      setCurrentSpeakerName('User');
+    }
+  }, [session, isAISpeaking, practiceMode, lastAISpeakerId, addEntry]);
+
+  const recognitionRef = useRef<any>(null);
+
+  const startRecording = async () => {
+    try {
+      if (Platform.OS === 'web' && ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
+        const SpeechRecognition = (window as any).webkitSpeechRecognition || (window as any).SpeechRecognition;
+        recognitionRef.current = new SpeechRecognition();
+        recognitionRef.current.continuous = true;
+        recognitionRef.current.interimResults = true;
+        recognitionRef.current.lang = 'en-US';
+
+        recognitionRef.current.onresult = (event: any) => {
+          let interimTranscript = '';
+          let finalTranscript = '';
+          for (let i = event.resultIndex; i < event.results.length; ++i) {
+            if (event.results[i].isFinal) {
+              finalTranscript += event.results[i][0].transcript;
+            } else {
+              interimTranscript += event.results[i][0].transcript;
+            }
+          }
+          if (finalTranscript) {
+            setInputText(prev => prev + (prev.endsWith(' ') || !prev ? '' : ' ') + finalTranscript);
+          }
+        };
+
+        recognitionRef.current.onerror = (event: any) => {
+          console.error('[STT] Recognition Error:', event.error);
+          setIsRecording(false);
+        };
+
+        recognitionRef.current.onend = () => {
+          setIsRecording(false);
+        };
+
+        recognitionRef.current.start();
+        setIsRecording(true);
+        setRecordingDuration(0);
+        timerRef.current = setInterval(() => {
+          setRecordingDuration(prev => prev + 1);
+        }, 1000);
+        return;
+      }
+
+      // Native Fallback (or if browser STT not available)
+      const { status } = await Audio.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Microphone access is required for voice practice.');
         return;
       }
 
@@ -218,219 +367,78 @@ export default function PracticeScreen() {
         playsInSilentModeIOS: true,
       });
 
-      const recording = new Audio.Recording();
-      await recording.prepareToRecordAsync({
-        android: {
-          extension: '.m4a',
-          outputFormat: 4,
-          audioEncoder: 3,
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          bitRate: 128000,
-        },
-        ios: {
-          extension: '.wav',
-          outputFormat: 1,
-          audioQuality: 127,
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          bitRate: 128000,
-          linearPCMBitDepth: 16,
-          linearPCMIsBigEndian: false,
-          linearPCMIsFloat: false,
-        },
-        web: {
-          mimeType: 'audio/webm',
-          bitsPerSecond: 128000,
-        },
-      });
-
-      await recording.startAsync();
+      const { recording } = await Audio.Recording.createAsync(
+        Platform.OS === 'web' 
+          ? { ...Audio.RecordingOptionsPresets.HIGH_QUALITY, web: { mimeType: 'audio/webm', bitsPerSecond: 128000 } } as any
+          : Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
       recordingRef.current = recording;
       setIsRecording(true);
-      startTimer();
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-      console.log('[PracticeScreen] Native recording started');
-    } catch (error) {
-      console.error('[PracticeScreen] Failed to start native recording:', error);
-      Alert.alert('Error', 'Failed to start recording. Please try again.');
+      setRecordingDuration(0);
+      
+      timerRef.current = setInterval(() => {
+        setRecordingDuration(prev => prev + 1);
+      }, 1000);
+    } catch (err) {
+      console.error('Failed to start recording', err);
     }
-  }, [startTimer]);
+  };
 
-  const stopRecordingNative = useCallback(async () => {
-    try {
-      const recording = recordingRef.current;
-      if (!recording) return;
-
-      console.log('[PracticeScreen] Stopping native recording...');
-      await recording.stopAndUnloadAsync();
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
-
-      const uri = recording.getURI();
-      recordingRef.current = null;
+  const stopRecording = async () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    
+    if (Platform.OS === 'web' && recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
       setIsRecording(false);
-      stopTimer();
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      return;
+    }
 
-      if (!uri) {
-        console.error('[PracticeScreen] No recording URI');
-        return;
+    if (!recordingRef.current) return;
+
+    setIsRecording(false);
+    try {
+      await recordingRef.current.stopAndUnloadAsync();
+      const uri = recordingRef.current.getURI();
+      recordingRef.current = null;
+
+      if (uri) {
+        setIsTranscribing(true);
+        try {
+          const formData = new FormData();
+          if (Platform.OS === 'web') {
+            const response = await fetch(uri);
+            const rawBlob = await response.blob();
+            formData.append('file', rawBlob, 'recording.webm');
+          } else {
+            formData.append('file', {
+              uri,
+              type: 'audio/m4a',
+              name: 'recording.m4a',
+            } as any);
+          }
+
+          const response = await fetch(STT_URL, {
+            method: 'POST',
+            body: formData,
+          });
+
+          if (response.ok) {
+            const data = await response.json();
+            if (data.text) {
+              setInputText(prev => prev + (prev ? ' ' : '') + data.text);
+            }
+          }
+        } catch (sttErr) {
+          console.error('[STT] Server upload failed:', sttErr);
+        }
       }
-
-      console.log('[PracticeScreen] Recording URI:', uri);
-      setIsTranscribing(true);
-
-      const uriParts = uri.split('.');
-      const fileType = uriParts[uriParts.length - 1];
-
-      const formData = new FormData();
-      const audioFile = {
-        uri,
-        name: 'recording.' + fileType,
-        type: 'audio/' + fileType,
-      };
-      formData.append('audio', audioFile as unknown as Blob);
-
-      console.log('[PracticeScreen] Sending to STT...');
-      const response = await fetch(STT_URL, {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) {
-        throw new Error(`STT failed: ${response.status}`);
-      }
-
-      const result = await response.json();
-      console.log('[PracticeScreen] STT result:', result.text?.substring(0, 50));
-
-      if (result.text && result.text.trim()) {
-        setInputText((prev) => {
-          const combined = prev ? prev + ' ' + result.text.trim() : result.text.trim();
-          return combined;
-        });
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      } else {
-        Alert.alert('No Speech Detected', 'Could not detect any speech. Please try again.');
-      }
-    } catch (error) {
-      console.error('[PracticeScreen] STT error:', error);
-      Alert.alert('Transcription Error', 'Failed to transcribe audio. Please try again.');
+    } catch (err) {
+      console.error('Failed to stop recording', err);
     } finally {
       setIsTranscribing(false);
     }
-  }, [stopTimer]);
-
-  const startRecordingWeb = useCallback(async () => {
-    try {
-      console.log('[PracticeScreen] Starting web recording...');
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-
-      const mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
-      audioChunksRef.current = [];
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      mediaRecorder.start();
-      mediaRecorderRef.current = mediaRecorder;
-      setIsRecording(true);
-      startTimer();
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-      console.log('[PracticeScreen] Web recording started');
-    } catch (error) {
-      console.error('[PracticeScreen] Web recording error:', error);
-      Alert.alert('Error', 'Could not access microphone. Please check permissions.');
-    }
-  }, [startTimer]);
-
-  const stopRecordingWeb = useCallback(async () => {
-    try {
-      const mediaRecorder = mediaRecorderRef.current;
-      if (!mediaRecorder) return;
-
-      console.log('[PracticeScreen] Stopping web recording...');
-
-      return new Promise<void>((resolve) => {
-        mediaRecorder.onstop = async () => {
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-          mediaRecorderRef.current = null;
-          setIsRecording(false);
-          stopTimer();
-
-          if (streamRef.current) {
-            streamRef.current.getTracks().forEach((track) => track.stop());
-            streamRef.current = null;
-          }
-
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          setIsTranscribing(true);
-
-          try {
-            const formData = new FormData();
-            formData.append('audio', audioBlob, 'recording.webm');
-
-            console.log('[PracticeScreen] Sending web audio to STT...');
-            const response = await fetch(STT_URL, {
-              method: 'POST',
-              body: formData,
-            });
-
-            if (!response.ok) {
-              throw new Error(`STT failed: ${response.status}`);
-            }
-
-            const result = await response.json();
-            console.log('[PracticeScreen] Web STT result:', result.text?.substring(0, 50));
-
-            if (result.text && result.text.trim()) {
-              setInputText((prev) => {
-                const combined = prev ? prev + ' ' + result.text.trim() : result.text.trim();
-                return combined;
-              });
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            } else {
-              Alert.alert('No Speech Detected', 'Could not detect any speech. Please try again.');
-            }
-          } catch (error) {
-            console.error('[PracticeScreen] Web STT error:', error);
-            Alert.alert('Transcription Error', 'Failed to transcribe audio. Please try again.');
-          } finally {
-            setIsTranscribing(false);
-          }
-          resolve();
-        };
-
-        mediaRecorder.stop();
-      });
-    } catch (error) {
-      console.error('[PracticeScreen] Stop web recording error:', error);
-      setIsRecording(false);
-      setIsTranscribing(false);
-      stopTimer();
-    }
-  }, [stopTimer]);
-
-  const handleToggleRecording = useCallback(async () => {
-    if (isRecording) {
-      if (Platform.OS === 'web') {
-        await stopRecordingWeb();
-      } else {
-        await stopRecordingNative();
-      }
-    } else {
-      setInputMode('voice');
-      if (Platform.OS === 'web') {
-        await startRecordingWeb();
-      } else {
-        await startRecordingNative();
-      }
-    }
-  }, [isRecording, startRecordingNative, stopRecordingNative, startRecordingWeb, stopRecordingWeb]);
+  };
 
   const handleSubmit = useCallback(async () => {
     const trimmed = inputText.trim();
@@ -438,74 +446,156 @@ export default function PracticeScreen() {
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-    const newEntry: PracticeEntry = {
-      id: Date.now().toString() + Math.random().toString(36).slice(2, 8),
-      text: trimmed,
-      inputMode,
-      analysis: null,
-      wordCount: trimmed.split(/\s+/).filter(Boolean).length,
-      createdAt: new Date().toISOString(),
-    };
+    let finalEyeContactPct = 0;
+    let finalPostureScore = 0;
+    let finalGestureScore = 0;
+    let finalStabilityScore = 100;
+    let finalMaxStress = 'Low';
+    let finalProfessionalismScore = 0;
 
-    addEntry(session.id, newEntry);
-    setInputText('');
-    setInputMode('text');
-    console.log('[PracticeScreen] GD Entry added:', newEntry.id, 'mode:', newEntry.inputMode);
-
-    setIsAnalyzing(true);
     try {
-      const categoryLabel = CATEGORY_CONFIG[session.category].label;
-      const topicContext = session.topic ? `\nGD Topic: "${session.topic}"` : '';
+      if (accumulatedMetrics.frameCount > 0) {
+        finalEyeContactPct = Math.round((accumulatedMetrics.eyeContactCount / accumulatedMetrics.frameCount) * 100);
+        finalPostureScore = Math.round((accumulatedMetrics.postureScore / accumulatedMetrics.frameCount) * 100);
+        finalGestureScore = Math.round(accumulatedMetrics.gestureScores.reduce((a, b) => a + b, 0) / (accumulatedMetrics.gestureScores.length || 1));
+        finalStabilityScore = Math.round(accumulatedMetrics.stabilityScores.reduce((a, b) => a + b, 0) / (accumulatedMetrics.stabilityScores.length || 1));
+        finalMaxStress = accumulatedMetrics.maxStress;
 
-      const prompt = `You are a Group Discussion (GD) evaluator and coach. Analyze this GD response on the topic category "${categoryLabel}".${topicContext}
+        const dominantEmotion = accumulatedMetrics.emotions.sort((a, b) =>
+          accumulatedMetrics.emotions.filter(v => v === a).length - accumulatedMetrics.emotions.filter(v => v === b).length
+        ).pop() || 'neutral';
 
-Evaluate on these GD-specific criteria:
-1. **Content & Relevance** - Are the points relevant to the topic? Is there depth of knowledge?
-2. **Structure & Coherence** - Is the argument logically structured? Good opening/body/conclusion?
-3. **Communication & Clarity** - Is the language clear, persuasive, and confident?
-4. **Vocabulary & Grammar** - Quality of vocabulary, any grammatical issues?
-5. **Critical Thinking** - Does it show original thinking, counterarguments, or balanced view?
+        finalProfessionalismScore = calculateProfessionalismScore({
+          posture: finalPostureScore > 70 ? 'Straight' : 'Slouching',
+          eyeContact: finalEyeContactPct > 60,
+          gestureScore: finalGestureScore,
+          emotion: dominantEmotion,
+          emotionConfidence: 0.8,
+          attentionScore: finalEyeContactPct,
+          stabilityScore: finalStabilityScore
+        });
+      }
 
-Provide:
-- A brief overall assessment (2-3 lines)
-- Score out of 10 for each criterion
-- Top 2-3 strengths
-- Top 2-3 areas to improve
-- One specific suggestion for the next attempt
+      setAccumulatedMetrics({ emotions: [], eyeContactCount: 0, postureScore: 0, frameCount: 0, gestureScores: [], stabilityScores: [], maxStress: 'Low' });
 
-Keep it concise (max 200 words). Be constructive and encouraging.
+      const newEntry: PracticeEntry = {
+        id: Date.now().toString() + Math.random().toString(36).slice(2, 8),
+        text: trimmed,
+        inputMode,
+        analysis: null,
+        wordCount: trimmed.split(/\s+/).filter(Boolean).length,
+        createdAt: new Date().toISOString(),
+        ...({
+          eyeContactPercentage: finalEyeContactPct,
+          postureScore: finalPostureScore,
+          gestureScore: finalGestureScore,
+          professionalismScore: finalProfessionalismScore,
+          stabilityScore: finalStabilityScore,
+          stressLevel: finalMaxStress,
+          engagementScore: Math.round((finalEyeContactPct + finalPostureScore + finalGestureScore + finalProfessionalismScore + finalStabilityScore) / 5),
+        } as any)
+      };
 
-GD Response to analyze:
-"${trimmed}"`;
+      addEntry(session.id, newEntry);
+      setInputText('');
+      setInputMode('text');
+
+      if (isCameraActive && practiceMode === 'ai' && !isAISpeaking) {
+        setTimeout(() => triggerAIResponse(), 1500);
+      }
+    } catch (error) {
+      console.error('[PracticeScreen] Submit error:', error);
+    }
+  }, [inputText, session, practiceMode, isCameraActive, isAISpeaking, inputMode, accumulatedMetrics, addEntry, triggerAIResponse]);
+
+  const handleFinalSubmit = useCallback(async () => {
+    if (!session || session.entries.length === 0) return;
+
+    setIsFinalAnalyzing(true);
+    try {
+      const userEntries = session.entries.filter(e => !(e as any).isAI);
+      const metricsSummary = userEntries.length > 0 ? {
+        avgEyeContact: Math.round(userEntries.reduce((a, b) => a + ((b as any).eyeContactPercentage || 0), 0) / userEntries.length),
+        avgPosture: Math.round(userEntries.reduce((a, b) => a + ((b as any).postureScore || 0), 0) / userEntries.length),
+        avgGestures: Math.round(userEntries.reduce((a, b) => a + ((b as any).gestureScore || 0), 0) / userEntries.length),
+        avgStability: Math.round(userEntries.reduce((a, b) => a + ((b as any).stabilityScore || 0), 0) / userEntries.length),
+        avgProfessionalism: Math.round(userEntries.reduce((a, b) => a + ((b as any).professionalismScore || 0), 0) / userEntries.length),
+      } : null;
+
+      const transcript = session.entries.map(e =>
+        `${(e as any).isAI ? (e as any).participantName : 'User'}: ${e.text}`
+      ).join('\n\n');
+
+      const prompt = `You are a Senior Group Discussion (GD) Moderator and Coach. 
+      Analyze this complete GD session on the topic: "${session.topic}".
+      
+      Hard Behavioral Data for the User (0-100):
+      - Eye Contact Intensity: ${metricsSummary?.avgEyeContact || 'N/A'}%
+      - Posture Stability: ${metricsSummary?.avgPosture || 'N/A'}%
+      - Gesture Frequency/Quality: ${metricsSummary?.avgGestures || 'N/A'}%
+      - Emotional Stability Score: ${metricsSummary?.avgStability || 'N/A'}%
+      - Overall Professionalism Score: ${metricsSummary?.avgProfessionalism || 'N/A'}%
+      
+      Transcript:
+      ${transcript}
+      
+      Evaluation Focus:
+      1. Overall Argument Flow & Continuity
+      2. Quality of rebuttals and counter-points
+      3. Adaptability to different viewpoints
+      4. Impact of Non-Verbal Grooming & Behavioral Stats
+      5. Professionalism and composure
+      
+      IMPORTANT FORMATTING RULES:
+      - Make the report neat and clean.
+      - Use ONLY "## " for main sections and "### " for subsections.
+      - Use ONLY "- " for bullet points.
+      - DO NOT use the characters '*', '\\', or '|'. Do not use asterisks for bolding. Use capital letters for emphasis instead.
+      - Keep it structured and highly readable.
+      
+      Provide a comprehensive report with Executive Summary, Section-wise breakdown, and Final Score (0-100).`;
 
       const analysis = await generateText(prompt);
-      updateEntryAnalysis(session.id, newEntry.id, analysis);
+      setFinalAnalysis(analysis);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      console.log('[PracticeScreen] GD Analysis complete for entry:', newEntry.id);
     } catch (error) {
-      console.error('[PracticeScreen] Analysis failed:', error);
-      updateEntryAnalysis(session.id, newEntry.id, 'Analysis unavailable. Please try again later.');
+      console.error('[PracticeScreen] Final analysis failed:', error);
     } finally {
-      setIsAnalyzing(false);
+      setIsFinalAnalyzing(false);
     }
-  }, [inputText, inputMode, session, addEntry, updateEntryAnalysis]);
+  }, [session]);
+
+  const renderCleanReport = (text: string) => {
+    const lines = text.split('\n');
+    return lines.map((line, index) => {
+      let cleanLine = line.replace(/[*\|\\]/g, '').trim();
+      
+      if (cleanLine.startsWith('### ')) {
+        return <Text key={index} style={styles.reportHeading3}>{cleanLine.replace('### ', '')}</Text>;
+      } else if (cleanLine.startsWith('## ')) {
+        return <Text key={index} style={styles.reportHeading2}>{cleanLine.replace('## ', '')}</Text>;
+      } else if (cleanLine.startsWith('- ')) {
+        return <View key={index} style={styles.reportBulletRow}>
+           <Text style={styles.reportBullet}>•</Text>
+           <Text style={styles.reportParagraph}>{cleanLine.replace('- ', '')}</Text>
+        </View>;
+      } else if (cleanLine.length > 0) {
+        return <Text key={index} style={styles.reportParagraph}>{cleanLine}</Text>;
+      }
+      return <View key={index} style={{ height: 12 }} />; 
+    });
+  };
 
   if (!session) {
     return (
       <View style={styles.errorContainer}>
         <Stack.Screen options={{ title: 'Not Found' }} />
         <Text style={styles.errorText}>Session not found</Text>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => router.back()}
-        >
-          <Text style={styles.backButtonText}>Go Back</Text>
-        </TouchableOpacity>
       </View>
     );
   }
 
-  const config = CATEGORY_CONFIG[session.category];
+  const config = CATEGORY_CONFIG[session.category as SessionCategory] || { label: session.category || 'App', emoji: '📁', color: '#6B7280' };
 
   return (
     <KeyboardAvoidingView
@@ -515,206 +605,210 @@ GD Response to analyze:
     >
       <Stack.Screen
         options={{
-          title: '',
           headerTransparent: true,
+          headerTitle: '',
           headerLeft: () => (
-            <TouchableOpacity
-              onPress={() => router.back()}
-              style={styles.headerBack}
-            >
-              <ChevronLeft size={22} color={Colors.light.text} />
+            <TouchableOpacity onPress={() => router.back()} style={styles.headerBack}>
+              <ChevronLeft size={22} color="#FFF" />
             </TouchableOpacity>
           ),
         }}
       />
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Animated.View style={[styles.topSection, { opacity: fadeAnim }]}>
-          <View
-            style={[
-              styles.categoryBadge,
-              { backgroundColor: config.color + '18' },
-            ]}
-          >
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <SpeakingIndicator
+          isSpeaking={isAISpeaking || isRecording}
+          speakerName={isRecording ? 'You' : currentSpeakerName}
+          isUser={isRecording}
+        />
+
+        <View style={styles.topSection}>
+          <View style={[styles.categoryBadge, { backgroundColor: config.color + '18' }]}>
             <Text style={styles.badgeEmoji}>{config.emoji}</Text>
-            <Text style={[styles.categoryLabel, { color: config.color }]}>
-              {config.label}
-            </Text>
+            <Text style={[styles.categoryLabel, { color: config.color }]}>{config.label}</Text>
           </View>
           <Text style={styles.sessionTitle}>{session.title}</Text>
-          {session.topic ? (
+          {session.topic && (
             <View style={styles.topicBanner}>
               <Text style={styles.topicBannerLabel}>Topic</Text>
               <Text style={styles.topicBannerText}>{session.topic}</Text>
             </View>
-          ) : null}
-          {session.description ? (
-            <Text style={styles.sessionDescription}>{session.description}</Text>
-          ) : null}
-        </Animated.View>
+          )}
+        </View>
 
         <View style={styles.inputSection}>
           <View style={styles.inputHeader}>
-            <View style={styles.inputModeRow}>
+            <View style={[styles.inputModeRow, { marginBottom: 12 }]}>
               <TouchableOpacity
-                style={[
-                  styles.modeTab,
-                  inputMode === 'text' && styles.modeTabActive,
-                ]}
-                onPress={() => setInputMode('text')}
-                activeOpacity={0.7}
+                style={[styles.modeTab, practiceMode === 'ai' && styles.modeTabActive]}
+                onPress={() => setPracticeMode('ai')}
               >
-                <Type size={14} color={inputMode === 'text' ? Colors.light.tint : Colors.light.textSecondary} />
-                <Text style={[
-                  styles.modeTabText,
-                  inputMode === 'text' && styles.modeTabTextActive,
-                ]}>
-                  Text
-                </Text>
+                <Sparkles size={14} color={practiceMode === 'ai' ? Colors.light.tint : "#94A3B8"} />
+                <Text style={[styles.modeTabText, practiceMode === 'ai' && styles.modeTabTextActive]}>AI Simulated GD</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[
-                  styles.modeTab,
-                  inputMode === 'voice' && styles.modeTabActive,
-                ]}
-                onPress={() => setInputMode('voice')}
-                activeOpacity={0.7}
+                style={[styles.modeTab, practiceMode === 'individual' && styles.modeTabActive]}
+                onPress={() => setPracticeMode('individual')}
               >
-                <Mic size={14} color={inputMode === 'voice' ? Colors.light.voiceActive : Colors.light.textSecondary} />
-                <Text style={[
-                  styles.modeTabText,
-                  inputMode === 'voice' && styles.modeTabVoiceActive,
-                ]}>
-                  Voice
-                </Text>
+                <UserCheck size={14} color={practiceMode === 'individual' ? Colors.light.tint : "#94A3B8"} />
+                <Text style={[styles.modeTabText, practiceMode === 'individual' && styles.modeTabTextActive]}>Individual Practice</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.inputModeRow}>
+              <TouchableOpacity
+                style={[styles.modeTab, inputMode === 'text' && styles.modeTabActive]}
+                onPress={() => setInputMode('text')}
+              >
+                <Type size={14} color={inputMode === 'text' ? Colors.light.tint : "#94A3B8"} />
+                <Text style={[styles.modeTabText, inputMode === 'text' && styles.modeTabTextActive]}>Text Input</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modeTab, inputMode === 'voice' && styles.modeTabActive]}
+                onPress={() => setInputMode('voice')}
+              >
+                <Mic size={14} color={inputMode === 'voice' ? Colors.light.voiceActive : "#94A3B8"} />
+                <Text style={[styles.modeTabText, inputMode === 'voice' && styles.modeTabVoiceActive]}>Voice Input</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modeTab, isCameraActive && styles.modeTabActive]}
+                onPress={() => setIsCameraActive(!isCameraActive)}
+              >
+                <Video size={14} color={isCameraActive ? Colors.light.tint : "#94A3B8"} />
+                <Text style={[styles.modeTabText, isCameraActive && styles.modeTabTextActive]}>Camera</Text>
               </TouchableOpacity>
             </View>
           </View>
 
-          {inputMode === 'voice' && (
-            <View style={styles.voiceSection}>
-              <Animated.View style={[
-                styles.recordButtonOuter,
-                isRecording && { transform: [{ scale: pulseAnim }] },
-              ]}>
-                <TouchableOpacity
-                  style={[
-                    styles.recordButton,
-                    isRecording && styles.recordButtonActive,
-                  ]}
-                  onPress={handleToggleRecording}
-                  disabled={isTranscribing}
-                  activeOpacity={0.8}
-                  testID="record-button"
-                >
-                  {isTranscribing ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : isRecording ? (
-                    <MicOff size={28} color="#FFFFFF" />
-                  ) : (
-                    <Mic size={28} color="#FFFFFF" />
-                  )}
-                </TouchableOpacity>
-              </Animated.View>
-              <Text style={styles.recordLabel}>
-                {isTranscribing
-                  ? 'Transcribing your speech...'
-                  : isRecording
-                  ? `Recording ${formatDuration(recordingDuration)} — Tap to stop`
-                  : 'Tap to start recording'}
-              </Text>
-              {isRecording && (
-                <View style={styles.recordingIndicator}>
-                  <View style={styles.recordingDot} />
-                  <Text style={styles.recordingText}>Recording</Text>
+          {isCameraActive && (
+            <View style={{ flexDirection: 'row', gap: 16, marginBottom: 20 }}>
+              <View style={{ height: 200, width: 150, borderRadius: 20, overflow: 'hidden' }}>
+                <CameraEngine onMetricsUpdate={handleMetricsUpdate} />
+              </View>
+              
+              <View style={{ flex: 1, backgroundColor: 'rgba(255,255,255,0.05)', borderRadius: 20, padding: 16, justifyContent: 'center', gap: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Activity size={16} color={liveMetrics.emotion === 'happy' ? '#10B981' : '#94A3B8'} />
+                  <Text style={{ color: '#E2E8F0', fontSize: 13 }}>Emotion: <Text style={{ color: '#FFF', fontWeight: '800' }}>{liveMetrics.emotion.toUpperCase()}</Text></Text>
                 </View>
-              )}
+                
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Eye size={16} color={liveMetrics.eyeContact ? '#38BDF8' : '#F43F5E'} />
+                  <Text style={{ color: '#E2E8F0', fontSize: 13 }}>Eye Contact: <Text style={{ color: '#FFF', fontWeight: '800' }}>{liveMetrics.eyeContact ? 'Direct' : 'Looking Away'}</Text></Text>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <UserCheck size={16} color={liveMetrics.posture === 'Straight' ? '#10B981' : '#F43F5E'} />
+                  <Text style={{ color: '#E2E8F0', fontSize: 13 }}>Posture: <Text style={{ color: '#FFF', fontWeight: '800' }}>{liveMetrics.posture}</Text></Text>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Hand size={16} color={liveMetrics.handVisible ? '#10B981' : '#F43F5E'} />
+                  <Text style={{ color: '#E2E8F0', fontSize: 13 }}>Gestures: <Text style={{ color: '#FFF', fontWeight: '800' }}>{liveMetrics.handVisible ? liveMetrics.gestureStatus : 'Not Visible'}</Text></Text>
+                </View>
+
+                <View style={{ marginTop: 8 }}>
+                  <Text style={{ color: '#94A3B8', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', marginBottom: 4 }}>Attention Meter</Text>
+                  <View style={{ height: 6, backgroundColor: '#0F172A', borderRadius: 3, width: '100%', overflow: 'hidden' }}>
+                    <View style={{ height: '100%', backgroundColor: '#38BDF8', width: `${liveMetrics.engagementScore}%` }} />
+                  </View>
+                </View>
+              </View>
             </View>
           )}
 
-          <View style={styles.inputWrapper}>
-            <TextInput
-              style={styles.textInput}
-              placeholder={
-                inputMode === 'voice'
-                  ? 'Voice transcript will appear here. You can also type to edit...'
-                  : 'Type your GD response here...'
-              }
-              placeholderTextColor={Colors.light.textSecondary}
-              value={inputText}
-              onChangeText={setInputText}
-              multiline
-              textAlignVertical="top"
-              testID="practice-text-input"
-            />
-            {inputText.trim().length > 0 && (
-              <Text style={styles.wordCounter}>
-                {inputText.trim().split(/\s+/).filter(Boolean).length} words
-              </Text>
+          <View style={styles.inputContainer}>
+            {inputMode === 'text' ? (
+              <TextInput
+                style={styles.inputBox}
+                placeholder="Type your argument..."
+                placeholderTextColor="#64748B"
+                multiline
+                value={inputText}
+                onChangeText={setInputText}
+                editable={!isAISpeaking}
+              />
+            ) : (
+              <View style={styles.voiceSection}>
+                <View style={styles.transcriptionPreview}>
+                  <Text style={[styles.transcriptionText, !inputText && { color: '#64748B', fontStyle: 'italic' }]}>
+                    {inputText || (isRecording ? "Listening..." : "Your speech will appear here...")}
+                  </Text>
+                </View>
+                
+                <TouchableOpacity
+                  style={[styles.recordButton, isRecording && styles.recordButtonActive]}
+                  onPress={isRecording ? stopRecording : startRecording}
+                  activeOpacity={0.8}
+                >
+                  {isTranscribing ? <ActivityIndicator color="#FFF" /> : <Mic size={32} color="#FFF" />}
+                </TouchableOpacity>
+                <Text style={[styles.recordInstruction, (isRecording || isTranscribing) && { color: Colors.light.voiceActive }]}>
+                  {isTranscribing ? 'Transcribing your audio...' : isRecording ? 'Recording... Click to stop' : 'Click to start recording your argument'}
+                </Text>
+                {isRecording && (
+                  <Text style={styles.durationText}>
+                    {Math.floor(recordingDuration / 60)}:{(recordingDuration % 60).toString().padStart(2, '0')}
+                  </Text>
+                )}
+              </View>
             )}
           </View>
 
           <TouchableOpacity
-            style={[
-              styles.submitButton,
-              (!inputText.trim() || isAnalyzing || isRecording || isTranscribing) && styles.submitButtonDisabled,
-            ]}
+            style={[styles.submitButton, (!inputText.trim() || isAISpeaking) && styles.submitButtonDisabled]}
             onPress={handleSubmit}
-            disabled={!inputText.trim() || isAnalyzing || isRecording || isTranscribing}
-            activeOpacity={0.8}
-            testID="submit-text-button"
+            disabled={!inputText.trim() || isAISpeaking}
           >
-            {isAnalyzing ? (
-              <>
-                <ActivityIndicator size="small" color="#FFFFFF" />
-                <Text style={styles.submitButtonText}>Analyzing GD Response...</Text>
-              </>
-            ) : (
-              <>
-                <Send size={16} color="#FFFFFF" />
-                <Text style={styles.submitButtonText}>Submit & Get Feedback</Text>
-              </>
-            )}
+            <Send size={16} color="#FFF" />
+            <Text style={styles.submitButtonText}>Submit Argument</Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.finalSubmitButton, (session.entries.length === 0 || isFinalAnalyzing) && styles.submitButtonDisabled]}
+            onPress={handleFinalSubmit}
+            disabled={session.entries.length === 0 || isFinalAnalyzing}
+          >
+            {isFinalAnalyzing ? <ActivityIndicator color="#FFF" /> : <Activity size={16} color="#FFF" />}
+            <Text style={styles.submitButtonText}>Finish Session & Get Full GD Report</Text>
+          </TouchableOpacity>
+
+          {finalAnalysis && (
+            <View style={styles.finalAnalysisContainer}>
+              <View style={styles.finalAnalysisHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Sparkles size={20} color="#8B5CF6" />
+                  <Text style={styles.finalAnalysisTitle}>Unified Session Report</Text>
+                </View>
+              </View>
+              {renderCleanReport(finalAnalysis)}
+            </View>
+          )}
         </View>
 
-        {session.entries.length > 0 && (
-          <View style={styles.entriesList}>
-            <View style={styles.entriesHeader}>
-              <MessageSquare size={16} color={Colors.light.text} />
-              <Text style={styles.entriesTitle}>
-                Your Responses
-              </Text>
-              <View style={styles.entriesCountBadge}>
-                <Text style={styles.entriesCount}>{session.entries.length}</Text>
-              </View>
-            </View>
-            {session.entries.map((entry) => (
-              <EntryCard
-                key={entry.id}
-                entry={entry}
-                sessionId={session.id}
-                onDelete={deleteEntry}
-              />
-            ))}
+        {practiceMode === 'ai' && (
+          <View style={styles.participantsSection}>
+            <Text style={styles.sectionLabel}>AI Group Members</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.participantsList}>
+              {AI_PARTICIPANTS.map(p => (
+                <View key={p.id} style={styles.participantItem}>
+                  <View style={[styles.participantAvatar, { borderColor: currentSpeakerName === p.name ? p.avatarColor : 'rgba(255,255,255,0.1)', backgroundColor: p.avatarColor + '20' }]}>
+                    <Text style={[styles.avatarText, { color: p.avatarColor }]}>{p.name[0]}</Text>
+                  </View>
+                  <Text style={styles.participantName}>{p.name}</Text>
+                  <Text style={styles.participantRole}>{p.personality.split(' ')[0]}</Text>
+                </View>
+              ))}
+            </ScrollView>
           </View>
         )}
 
-        {session.entries.length === 0 && (
-          <View style={styles.emptyEntries}>
-            <View style={styles.emptyIconWrap}>
-              <MessageSquare size={32} color={Colors.light.textSecondary} />
-            </View>
-            <Text style={styles.emptyEntriesTitle}>No responses yet</Text>
-            <Text style={styles.emptyEntriesText}>
-              Type or record your GD response above to get AI-powered feedback on your discussion skills
-            </Text>
-          </View>
-        )}
+        <View style={styles.entriesList}>
+          <Text style={styles.sectionLabel}>Discussion Transcript</Text>
+          {session.entries.map(entry => (
+            <EntryCard key={entry.id} entry={entry} sessionId={session.id} onDelete={deleteEntry} />
+          ))}
+        </View>
 
         <View style={styles.bottomSpacer} />
       </ScrollView>
@@ -725,114 +819,84 @@ GD Response to analyze:
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: Colors.light.background,
+    backgroundColor: '#0F172A',
   },
   scrollContent: {
     paddingTop: 100,
     paddingHorizontal: 20,
+    paddingBottom: 40,
   },
   headerBack: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: Colors.light.surface,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: Colors.light.borderLight,
-  },
-  errorContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: Colors.light.background,
-  },
-  errorText: {
-    fontSize: 16,
-    color: Colors.light.textSecondary,
-    marginBottom: 16,
-  },
-  backButton: {
-    backgroundColor: Colors.light.tint,
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 12,
-  },
-  backButtonText: {
-    color: '#FFFFFF',
-    fontWeight: '600' as const,
+    marginLeft: 16,
+    marginTop: 8,
   },
   topSection: {
-    alignItems: 'center',
     marginBottom: 24,
   },
   categoryBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
     marginBottom: 12,
-    gap: 7,
   },
   badgeEmoji: {
-    fontSize: 16,
+    fontSize: 14,
+    marginRight: 6,
   },
   categoryLabel: {
     fontSize: 13,
-    fontWeight: '600' as const,
+    fontWeight: '700',
+    textTransform: 'uppercase',
   },
   sessionTitle: {
-    fontSize: 24,
-    fontWeight: '800' as const,
-    color: Colors.light.text,
-    textAlign: 'center',
+    fontSize: 28,
+    fontWeight: '800',
+    color: '#FFF',
     marginBottom: 8,
   },
   topicBanner: {
-    backgroundColor: Colors.light.tintLight,
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    width: '100%',
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: Colors.light.tint + '20',
+    backgroundColor: 'rgba(56, 189, 248, 0.1)',
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 8,
+    borderLeftWidth: 4,
+    borderLeftColor: '#38BDF8',
   },
   topicBannerLabel: {
-    fontSize: 11,
-    fontWeight: '700' as const,
-    color: Colors.light.tint,
-    textTransform: 'uppercase' as const,
-    letterSpacing: 0.5,
-    marginBottom: 4,
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#38BDF8',
+    textTransform: 'uppercase',
   },
   topicBannerText: {
     fontSize: 14,
-    color: Colors.light.text,
-    lineHeight: 20,
-    fontWeight: '500' as const,
-  },
-  sessionDescription: {
-    fontSize: 14,
-    color: Colors.light.textSecondary,
-    textAlign: 'center',
-    lineHeight: 20,
-    maxWidth: 300,
+    color: '#E2E8F0',
+    fontWeight: '600',
   },
   inputSection: {
-    marginBottom: 30,
+    backgroundColor: '#1E293B',
+    borderRadius: 24,
+    padding: 20,
+    marginBottom: 24,
   },
   inputHeader: {
-    marginBottom: 12,
+    marginBottom: 16,
   },
   inputModeRow: {
     flexDirection: 'row',
-    backgroundColor: Colors.light.surface,
-    borderRadius: 12,
+    backgroundColor: '#0F172A',
+    borderRadius: 14,
     padding: 4,
-    borderWidth: 1,
-    borderColor: Colors.light.borderLight,
+    gap: 4,
   },
   modeTab: {
     flex: 1,
@@ -841,147 +905,151 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 10,
     borderRadius: 10,
-    gap: 6,
+    gap: 8,
   },
   modeTabActive: {
-    backgroundColor: Colors.light.tintLight,
+    backgroundColor: '#334155',
   },
   modeTabText: {
-    fontSize: 14,
-    fontWeight: '600' as const,
-    color: Colors.light.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#94A3B8',
   },
   modeTabTextActive: {
-    color: Colors.light.tint,
+    color: '#FFF',
   },
   modeTabVoiceActive: {
-    color: Colors.light.voiceActive,
+    color: '#F43F5E',
+  },
+  inputBox: {
+    minHeight: 100,
+    backgroundColor: '#0F172A',
+    borderRadius: 16,
+    padding: 16,
+    color: '#FFF',
+    fontSize: 15,
+    textAlignVertical: 'top',
   },
   voiceSection: {
     alignItems: 'center',
     paddingVertical: 20,
-    marginBottom: 12,
-  },
-  recordButtonOuter: {
-    marginBottom: 12,
   },
   recordButton: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: Colors.light.voiceActive,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: '#38BDF8',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: Colors.light.voiceActive,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 6,
+    marginBottom: 12,
   },
   recordButtonActive: {
-    backgroundColor: '#991B1B',
+    backgroundColor: '#F43F5E',
+    transform: [{ scale: 1.1 }],
   },
-  recordLabel: {
+  recordInstruction: {
+    color: '#94A3B8',
     fontSize: 13,
-    color: Colors.light.textSecondary,
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  recordingIndicator: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FEF2F2',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 20,
-  },
-  recordingDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: Colors.light.voiceActive,
-  },
-  recordingText: {
-    fontSize: 12,
-    fontWeight: '600' as const,
-    color: Colors.light.voiceActive,
-  },
-  inputWrapper: {
-    backgroundColor: Colors.light.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Colors.light.borderLight,
-    marginBottom: 14,
-    overflow: 'hidden',
-  },
-  textInput: {
-    minHeight: 120,
-    maxHeight: 220,
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 14,
-    fontSize: 15,
-    color: Colors.light.text,
-    lineHeight: 22,
-  },
-  wordCounter: {
-    fontSize: 12,
-    color: Colors.light.textSecondary,
-    textAlign: 'right',
-    paddingHorizontal: 16,
-    paddingBottom: 10,
   },
   submitButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Colors.light.tint,
+    backgroundColor: '#38BDF8',
     borderRadius: 14,
-    paddingVertical: 15,
+    paddingVertical: 14,
+    marginTop: 16,
     gap: 8,
   },
   submitButtonDisabled: {
-    backgroundColor: Colors.light.borderLight,
+    opacity: 0.5,
   },
   submitButtonText: {
+    color: '#FFF',
     fontSize: 15,
-    fontWeight: '700' as const,
-    color: '#FFFFFF',
+    fontWeight: '700',
   },
-  entriesList: {
-    marginTop: 4,
-  },
-  entriesHeader: {
+  finalSubmitButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#8B5CF6',
+    borderRadius: 14,
+    paddingVertical: 14,
+    marginTop: 12,
     gap: 8,
-    marginBottom: 14,
   },
-  entriesTitle: {
-    fontSize: 17,
-    fontWeight: '700' as const,
-    color: Colors.light.text,
-    flex: 1,
+  finalAnalysisContainer: {
+    marginTop: 20,
+    backgroundColor: 'rgba(139, 92, 246, 0.05)',
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(139, 92, 246, 0.2)',
   },
-  entriesCountBadge: {
-    backgroundColor: Colors.light.tintLight,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 10,
+  finalAnalysisHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
   },
-  entriesCount: {
+  finalAnalysisTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFF',
+  },
+  finalAnalysisText: {
+    fontSize: 14,
+    color: '#CBD5E1',
+    lineHeight: 22,
+  },
+  participantsSection: {
+    marginBottom: 24,
+  },
+  sectionLabel: {
     fontSize: 12,
-    fontWeight: '700' as const,
-    color: Colors.light.tint,
+    fontWeight: '700',
+    color: '#94A3B8',
+    textTransform: 'uppercase',
+    marginBottom: 12,
+  },
+  participantsList: {
+    gap: 16,
+  },
+  participantItem: {
+    alignItems: 'center',
+    width: 70,
+  },
+  participantAvatar: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    marginBottom: 6,
+  },
+  avatarText: {
+    fontSize: 18,
+    fontWeight: 'bold',
+  },
+  participantName: {
+    color: '#FFF',
+    fontSize: 11,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  participantRole: {
+    color: '#64748B',
+    fontSize: 9,
+  },
+  entriesList: {
+    gap: 16,
   },
   entryCard: {
-    backgroundColor: Colors.light.surface,
+    backgroundColor: '#1E293B',
     borderRadius: 16,
     padding: 16,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: Colors.light.borderLight,
   },
   entryHeader: {
     flexDirection: 'row',
@@ -992,113 +1060,208 @@ const styles = StyleSheet.create({
   entryTimeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 4,
+  },
+  aiBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  aiBadgeText: {
+    color: '#FFF',
+    fontSize: 9,
+    fontWeight: '800',
   },
   entryTimeBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: Colors.light.tintLight,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
   },
   entryTime: {
-    fontSize: 12,
-    fontWeight: '600' as const,
-    color: Colors.light.tint,
+    fontSize: 11,
+    color: '#64748B',
   },
   inputModeBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     borderRadius: 6,
+    gap: 4,
   },
   voiceBadge: {
-    backgroundColor: '#FEF2F2',
+    backgroundColor: 'rgba(244, 63, 94, 0.1)',
   },
   textBadge: {
-    backgroundColor: Colors.light.tintLight,
+    backgroundColor: 'rgba(56, 189, 248, 0.1)',
   },
   inputModeText: {
     fontSize: 10,
-    fontWeight: '600' as const,
+    fontWeight: '700',
   },
   voiceBadgeText: {
-    color: Colors.light.voiceActive,
+    color: '#F43F5E',
   },
   textBadgeText: {
-    color: Colors.light.tint,
+    color: '#38BDF8',
   },
   entryWordCount: {
-    fontSize: 12,
-    color: Colors.light.textSecondary,
-    fontWeight: '500' as const,
+    fontSize: 11,
+    color: '#64748B',
   },
   entryDeleteBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#FEF0EF',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(232, 86, 74, 0.1)',
     justifyContent: 'center',
     alignItems: 'center',
   },
   entryText: {
-    fontSize: 14,
-    color: Colors.light.text,
-    lineHeight: 21,
-    marginBottom: 10,
+    fontSize: 15,
+    color: '#E2E8F0',
+    lineHeight: 22,
+    marginBottom: 12,
   },
   analysisToggle: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingVertical: 6,
   },
   analysisToggleText: {
-    fontSize: 13,
-    fontWeight: '600' as const,
-    color: Colors.light.tint,
-    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#38BDF8',
   },
   analysisBox: {
-    backgroundColor: Colors.light.tintLight,
-    borderRadius: 12,
-    padding: 14,
-    marginTop: 6,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.05)',
+  },
+  pulseSection: {
+    marginBottom: 12,
+  },
+  pulseTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFF',
+    textTransform: 'uppercase',
+    marginBottom: 8,
+  },
+  pulseRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 6,
+    gap: 10,
+  },
+  pulseLabel: {
+    width: 80,
+    fontSize: 11,
+    color: '#94A3B8',
+  },
+  pulseBarBg: {
+    flex: 1,
+    height: 4,
+    backgroundColor: '#0F172A',
+    borderRadius: 2,
+  },
+  pulseBar: {
+    height: '100%',
+    borderRadius: 2,
+  },
+  pulseValue: {
+    width: 30,
+    fontSize: 11,
+    color: '#FFF',
+    textAlign: 'right',
   },
   analysisText: {
     fontSize: 13,
-    color: Colors.light.text,
+    color: '#94A3B8',
     lineHeight: 20,
   },
-  emptyEntries: {
-    alignItems: 'center',
-    paddingVertical: 40,
-  },
-  emptyIconWrap: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    backgroundColor: Colors.light.borderLight,
+  errorContainer: {
+    flex: 1,
+    backgroundColor: '#0F172A',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 14,
   },
-  emptyEntriesTitle: {
+  errorText: {
+    color: '#FFF',
     fontSize: 16,
-    fontWeight: '700' as const,
-    color: Colors.light.text,
+  },
+  durationText: {
+    color: '#F43F5E',
+    fontSize: 16,
+    fontWeight: '800',
+    marginTop: 8,
+    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+  },
+  inputContainer: {
+    marginBottom: 16,
+  },
+  transcriptionPreview: {
+    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.2)',
+    minHeight: 80,
+    justifyContent: 'center',
+  },
+  transcriptionText: {
+    color: '#F8FAFC',
+    fontSize: 16,
+    lineHeight: 24,
+    textAlign: 'center',
+  },
+  downloadButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#8B5CF6',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    gap: 6,
+  },
+  downloadButtonText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  reportHeading2: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#38BDF8',
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  reportHeading3: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#8B5CF6',
+    marginTop: 12,
     marginBottom: 6,
   },
-  emptyEntriesText: {
-    fontSize: 13,
-    color: Colors.light.textSecondary,
-    textAlign: 'center',
-    lineHeight: 19,
-    maxWidth: 260,
+  reportParagraph: {
+    fontSize: 14,
+    color: '#CBD5E1',
+    lineHeight: 22,
+    flex: 1,
+  },
+  reportBulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 6,
+    paddingRight: 10,
+  },
+  reportBullet: {
+    color: '#38BDF8',
+    marginRight: 8,
+    fontSize: 14,
+    marginTop: 2,
   },
   bottomSpacer: {
     height: 40,

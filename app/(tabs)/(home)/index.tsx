@@ -1,25 +1,39 @@
-import React, { useRef, useEffect } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  Animated,
-  ActivityIndicator,
-} from 'react-native';
-import { router } from 'expo-router';
-import { Plus, Clock, ChevronRight, MessageSquare, Users, Mic, Type, Trash2 } from 'lucide-react-native';
-import { useSessions } from '@/context/SessionContext';
 import Colors from '@/constants/colors';
-import { CATEGORY_CONFIG, SessionCategory } from '@/types/session';
+import { useSessions } from '@/context/SessionContext';
+import { CATEGORY_CONFIG } from '@/types/session';
 import * as Haptics from 'expo-haptics';
-import { Alert, Platform } from 'react-native';
+import { router } from 'expo-router';
+import { ChevronRight, Clock, MessageSquare, Mic, Plus, Quote, Trash2, Type, Users } from 'lucide-react-native';
+import React, { useEffect, useRef } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+
+const QUOTES = [
+  { text: "Communication is the solvent of all problems and is the foundation for personal development.", author: "Peter Shepherd" },
+  { text: "The most important thing in communication is hearing what isn't said.", author: "Peter Drucker" },
+  { text: "Effective communication is 20% what you know and 80% how you feel about what you know.", author: "Jim Rohn" },
+  { text: "Speak clearly, if you speak at all; carve every word before you let it fall.", author: "Oliver Wendell Holmes" },
+  { text: "The art of communication is the language of leadership.", author: "James Humes" },
+  { text: "Good communication is as stimulating as black coffee, and just as hard to sleep after.", author: "Anne Morrow Lindbergh" },
+  { text: "Your ability to communicate is a direct reflection of your ability to lead.", author: "Unknown" },
+  { text: "Communication works for those who work at it.", author: "John Powell" }
+];
 
 export default function HomeScreen() {
   const { sessions, isLoading, deleteSession } = useSessions();
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
+
+  const quote = useRef(QUOTES[Math.floor(Math.random() * QUOTES.length)]).current;
 
   useEffect(() => {
     Animated.parallel([
@@ -131,6 +145,15 @@ export default function HomeScreen() {
         </TouchableOpacity>
       </Animated.View>
 
+      <View style={styles.quoteCard}>
+        <View style={styles.quoteHeader}>
+          <Quote size={16} color={Colors.light.tint} />
+          <Text style={styles.quoteLabel}>Daily Inspiration</Text>
+        </View>
+        <Text style={styles.quoteText}>"{quote.text}"</Text>
+        <Text style={styles.quoteAuthor}>— {quote.author}</Text>
+      </View>
+
       {sessions.length > 0 && (
         <View style={styles.statsRow}>
           <View style={styles.statCard}>
@@ -180,7 +203,7 @@ export default function HomeScreen() {
         </Animated.View>
       ) : (
         sessions.map((session, index) => {
-          const config = CATEGORY_CONFIG[session.category];
+          const config = CATEGORY_CONFIG[session.category] || { label: session.category || 'Legacy App', emoji: '📁', color: '#6B7280' };
           return (
             <TouchableOpacity
               key={session.id}
@@ -262,10 +285,51 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.light.background,
   },
   heroCard: {
-    backgroundColor: Colors.light.tint,
+    backgroundColor: '#6366F1', // Midnight Aurora Tint
     borderRadius: 22,
     padding: 22,
     marginBottom: 20,
+    shadowColor: '#6366F1',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.3,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  quoteCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.03)', // Glassmorphism
+    padding: 18,
+    borderRadius: 20,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderLeftWidth: 4,
+    borderLeftColor: '#EC4899', // Neon Accent
+  },
+  quoteHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 10,
+  },
+  quoteLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.light.tint,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  quoteText: {
+    fontSize: 15,
+    color: Colors.light.text,
+    lineHeight: 22,
+    marginBottom: 6,
+    fontStyle: 'italic',
+  },
+  quoteAuthor: {
+    fontSize: 12,
+    color: Colors.light.textSecondary,
+    fontWeight: '600',
+    textAlign: 'right',
   },
   heroTop: {
     flexDirection: 'row',
@@ -299,7 +363,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    backgroundColor: 'rgba(255, 255, 255, 0.15)',
     borderRadius: 14,
     paddingVertical: 13,
     gap: 7,
@@ -316,12 +380,12 @@ const styles = StyleSheet.create({
   },
   statCard: {
     flex: 1,
-    backgroundColor: Colors.light.surface,
+    backgroundColor: '#1E293B',
     borderRadius: 14,
     paddingVertical: 14,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: Colors.light.borderLight,
+    borderColor: 'rgba(255, 255, 255, 0.05)',
     gap: 4,
   },
   statValue: {
@@ -398,12 +462,12 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   sessionCard: {
-    backgroundColor: Colors.light.surface,
+    backgroundColor: '#1E293B',
     borderRadius: 18,
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: Colors.light.borderLight,
+    borderColor: 'rgba(255, 255, 255, 0.05)',
   },
   sessionTop: {
     flexDirection: 'row',
@@ -421,7 +485,7 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 14,
-    backgroundColor: Colors.light.background,
+    backgroundColor: '#0F172A',
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
@@ -460,7 +524,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: Colors.light.background,
+    backgroundColor: '#334155',
     justifyContent: 'center',
     alignItems: 'center',
   },
